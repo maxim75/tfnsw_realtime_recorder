@@ -225,12 +225,14 @@ Sydney Trains no `start_date` or `start_time`), and files recorded before they
 were added stop at `speed`. The extra columns make files about 36% larger for
 Sydney and 20–25% for Prague and Kyiv.
 
-Read with DuckDB, using `union_by_name` so that old and new files can be read
-together (the day of the upgrade has both):
+Read with DuckDB. `union_by_name` keeps the new columns when old and new files
+are read together (the day of the upgrade has both), and `sample_size = -1`
+types each column from every row; guessing from the first rows fails on a later
+value such as a `start_time` of `25:10:00`:
 
 ```sql
 SELECT * FROM read_csv('s3://<bucket>/vehiclepos/feed=buses/date=2026-10-16/*.csv.gz',
-                       hive_partitioning = true, union_by_name = true);
+                       hive_partitioning = true, union_by_name = true, sample_size = -1);
 ```
 
 ## Web pages and API
