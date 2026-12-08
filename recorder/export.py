@@ -224,7 +224,7 @@ def main(argv: list[str] | None = None) -> int:
         label = prepare_routes(city, city_dir(Path(os.environ.get("DATA_DIR") or "data"), city.id)).label
     out_path = args.out or default_output(args)
     log.info("Exporting %s, %s to %s, from s3://%s/%s", ", ".join(args.feed), start, end, s3.bucket, args.prefix)
-    with open(out_path, "w", newline="") as out:
+    with open(out_path, "w", newline="", encoding="utf-8") as out:
         files, rows = export(
             make_s3_client(s3), s3.bucket, args.prefix, args.feeds, start, end, set(args.route), out,
             max_age=timedelta(minutes=args.max_age) if args.max_age else None, tz=args.tz, label=label,

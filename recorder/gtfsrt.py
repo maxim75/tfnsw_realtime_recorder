@@ -21,7 +21,7 @@ class Position:
     bearing: float | None
     speed: float | None
     timestamp: datetime | None  # aware UTC
-    # Served by the live API; not recorded. None when the feed leaves them out.
+    # None when the feed leaves them out.
     start_date: str | None = None  # service date of the trip, YYYYMMDD
     start_time: str | None = None
     direction_id: int | None = None

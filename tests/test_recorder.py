@@ -1,4 +1,7 @@
+import csv
+import gzip
 import time
+from dataclasses import replace
 from datetime import datetime, timezone
 
 import pytest
@@ -349,3 +352,25 @@ def test_live_view_errors_do_not_affect_recording(tmp_path):
     rec.poll_once(store.get())
     st = rec.status()["buses"]
     assert st.rows_written_last_poll == 1 and st.last_error is None
+
+
+EXTRA = {
+    "start_date": "20261016",
+    "start_time": "25:10:00",  # GTFS counts past midnight on the service date
+    "direction_id": 0,
+    "vehicle_label": "Central to Hornsby, via Strathfield",
+    "license_plate": "МО 1234",
+    "stop_id": "2000336",
+    "current_status": "STOPPED_AT",
+    "occupancy": "MANY_SEATS_AVAILABLE",
+}
+
+
+def test_recorded_file_has_the_trip_vehicle_and_stop_fields(tmp_path):
+    rec, store, clock, done = make(tmp_path, {"buses": [replace(vp("a"), **EXTRA), vp("b")]})
+    rec.poll_once(store.get())
+    rec.tick(utc(2026, 10, 16, 1, 20, 1), store.get())
+    with gzip.open(done[0], "rt", newline="", encoding="utf-8") as f:
+        full, bare = csv.DictReader(f)
+    assert {name: full.get(name) for name in EXTRA} == EXTRA | {"direction_id": "0"}
+    assert {name: bare.get(name) for name in EXTRA} == dict.fromkeys(EXTRA, "")

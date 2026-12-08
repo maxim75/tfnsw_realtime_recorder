@@ -1,8 +1,13 @@
 import csv
 import gzip
+import os
+import subprocess
+import sys
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
+from old_format import OLD_FIELDS
 
 from recorder.writer import FIELDS, RotatingWriter, recover_open_files
 
@@ -117,3 +122,25 @@ def test_writer_names_files_in_the_given_zone(tmp_path):
     w = RotatingWriter("buses", tmp_path, lambda p: None, tz=ZoneInfo("Europe/Prague"))
     w.write(utc(2026, 10, 16, 10, 11), [row("a")])
     assert w.current_path == tmp_path / "open/buses/buses_2026-10-16T12-10+0200.csv.gz"
+
+
+def test_new_columns_are_added_after_the_original_ones():
+    assert FIELDS[: len(OLD_FIELDS)] == OLD_FIELDS  # readers that go by position keep working
+
+
+def test_files_are_utf8_whatever_the_locale(tmp_path):
+    """Plates and labels may be non-ASCII; a C locale must not make a poll fail."""
+    code = (
+        "import sys; from datetime import datetime, timezone; from pathlib import Path\n"
+        "from recorder.writer import FIELDS, RotatingWriter\n"
+        "w = RotatingWriter('buses', Path(sys.argv[1]), lambda p: None)\n"
+        "now = datetime(2026, 10, 16, 1, 11, tzinfo=timezone.utc)\n"
+        "row = dict.fromkeys(FIELDS, '') | {'vehicle_id': '\\u041c\\u041e'}\n"
+        "w.write(now, [row]); w.write(now, [row])\n"
+    )
+    env = os.environ | {"LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}
+    root = Path(__file__).parents[1]
+    done = subprocess.run([sys.executable, "-c", code, str(tmp_path)], env=env, cwd=root, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    path = next(tmp_path.glob("open/buses/*.csv.gz"))
+    assert gzip.decompress(path.read_bytes()).decode("utf-8").count("МО") == 2

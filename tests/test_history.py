@@ -6,6 +6,7 @@ import sqlite3
 from datetime import datetime
 
 import pytest
+from old_format import OLD_FIELDS
 
 from recorder.cities import load_cities
 from recorder.history import History
@@ -188,3 +189,20 @@ def test_day_file_built_before_labels_existed_is_served_with_label_and_mode(tmp_
     assert decode(hist.window(START))["feeds"]["buses"] == [
         ["a", "2510_333", START + 10, 151.2, -33.8, 90.0, 5.5, "333", "bus"]
     ]
+
+
+def test_window_reads_files_with_and_without_the_new_columns(tmp_path):
+    """Playback day files and the static export are built from these reports."""
+    def old_bytes(r):
+        buf = io.StringIO()
+        w = csv.DictWriter(buf, fieldnames=OLD_FIELDS)
+        w.writeheader()
+        w.writerow({f: "" for f in OLD_FIELDS} | r)
+        return buf.getvalue().encode()
+
+    new = row("after") | {"start_date": "20261016", "direction_id": "1", "vehicle_label": "Central, via\n\"City\""}
+    hist, _, _ = make(tmp_path, {s3_key("buses"): gzip.compress(old_bytes(row("before")))})
+    local_file(tmp_path, "complete", "buses", f"buses_{LABEL}_p2.csv.gz", gzip.compress(csv_bytes([new])))
+    before, after = sorted(decode(hist.window(START))["feeds"]["buses"], reverse=True)
+    assert (before[0], after[0]) == ("before", "after")
+    assert before[1:] == after[1:]  # the extra columns don't change what playback serves

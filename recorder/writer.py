@@ -22,6 +22,15 @@ FIELDS = [
     "longitude",
     "bearing",
     "speed",
+    # Added later: files recorded earlier end at "speed". New columns go at the end.
+    "start_date",
+    "start_time",
+    "direction_id",
+    "vehicle_label",
+    "license_plate",
+    "stop_id",
+    "current_status",
+    "occupancy",
 ]
 
 
@@ -55,14 +64,14 @@ class RotatingWriter:
         if not rows:
             return
         if self.current_path is not None:
-            with gzip.open(self.current_path, "at", newline="") as f:
+            with gzip.open(self.current_path, "at", newline="", encoding="utf-8") as f:
                 csv.DictWriter(f, fieldnames=FIELDS).writerows(rows)
             self.rows_in_window += len(rows)
             return
         # First write of a window: only adopt the new file once header + rows are on disk.
         path = self._free_path(start)
         try:
-            with gzip.open(path, "at", newline="") as f:
+            with gzip.open(path, "at", newline="", encoding="utf-8") as f:
                 writer = csv.DictWriter(f, fieldnames=FIELDS)
                 writer.writeheader()
                 writer.writerows(rows)

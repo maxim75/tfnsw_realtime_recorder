@@ -48,6 +48,14 @@ def new_rows(positions, last_seen: dict, fetched_at: datetime, tz: ZoneInfo = SY
                 "longitude": f"{p.longitude:.6f}",
                 "bearing": "" if p.bearing is None else f"{p.bearing:.1f}",
                 "speed": "" if p.speed is None else f"{p.speed:.2f}",
+                "start_date": p.start_date or "",
+                "start_time": p.start_time or "",
+                "direction_id": "" if p.direction_id is None else str(p.direction_id),
+                "vehicle_label": p.vehicle_label or "",
+                "license_plate": p.license_plate or "",
+                "stop_id": p.stop_id or "",
+                "current_status": p.current_status or "",
+                "occupancy": p.occupancy or "",
             }
         )
     # Bound memory: forget vehicles absent from this poll (ids may be trip-scoped).

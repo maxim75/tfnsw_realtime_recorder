@@ -1,13 +1,18 @@
 import csv
 import gzip
 import io
+import os
+import subprocess
+import sys
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import pytest
 
 from recorder.export import default_output, export, list_keys, parse_args, time_range
 from recorder.windows import SYDNEY_TZ
 from recorder.writer import FIELDS
+from old_format import OLD_FIELDS
 
 
 def syd(*args):
@@ -205,3 +210,55 @@ def test_export_route_filter_uses_label():
     _, rows = export(FakeS3(objects), "b", "vehiclepos/city=prague", ["all"], start, end, {"B"}, out,
                      tz=prague, label=lambda r: "B" if r == "L991" else r)
     assert rows == 1
+
+
+def test_export_combines_files_with_and_without_the_new_columns():
+    def body(fields, row):
+        buf = io.StringIO()
+        w = csv.DictWriter(buf, fieldnames=fields)
+        w.writeheader()
+        w.writerow({f: "" for f in fields} | row)
+        return gzip.compress(buf.getvalue().encode())
+
+    def at(minute, vehicle):
+        ts = f"2026-10-16T12:{minute}:00+11:00"
+        return {"fetched_at": ts, "timestamp": ts, "vehicle_id": vehicle, "route_id": "2510_333"}
+
+    old = "vehiclepos/feed=buses/date=2026-10-16/buses_2026-10-16T12-00+1100.csv.gz"
+    new = "vehiclepos/feed=buses/date=2026-10-16/buses_2026-10-16T12-10+1100.csv.gz"
+    new_fields = [*OLD_FIELDS, "start_date", "license_plate"]
+    s3 = FakeS3({
+        old: body(OLD_FIELDS, at("01", "before")),
+        new: body(new_fields, at("11", "after") | {"start_date": "20261016", "license_plate": "MO1234"}),
+    })
+    out = io.StringIO()
+    export(s3, "bucket", "vehiclepos", ["buses"], datetime(2026, 10, 16, 12, 0, tzinfo=SYDNEY_TZ),
+           datetime(2026, 10, 16, 12, 20, tzinfo=SYDNEY_TZ), set(), out)
+    rows = list(csv.DictReader(io.StringIO(out.getvalue())))
+    assert [(r["vehicle_id"], r["start_date"], r["license_plate"]) for r in rows] == [
+        ("before", "", ""), ("after", "20261016", "MO1234"),
+    ]
+
+
+def test_output_file_is_utf8_whatever_the_locale(tmp_path):
+    """Kyiv's vehicle labels are not ASCII."""
+    code = (
+        "import gzip, io, sys\n"
+        "from recorder import export\n"
+        "body = gzip.compress('fetched_at,timestamp,vehicle_id,route_id,vehicle_label\\n"
+        "2026-10-16T12:00:00+03:00,,v,r,\\u041c\\u041e\\n'.encode())\n"
+        "class S3:\n"
+        "    def list_objects_v2(self, Bucket, Prefix):\n"
+        "        return {'Contents': [{'Key': Prefix + 'all_2026-10-16T12-00+0300.csv.gz'}]}\n"
+        "    def get_object(self, Bucket, Key):\n"
+        "        return {'Body': io.BytesIO(body)}\n"
+        "export.make_s3_client = lambda s3: S3()\n"
+        "sys.exit(export.main(['--city', 'kyiv', '--date', '2026-10-16', '-o', sys.argv[1]]))\n"
+    )
+    env = os.environ | {"LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0",
+                        "S3_BUCKET": "b", "S3_ACCESS_KEY_ID": "k", "S3_SECRET_ACCESS_KEY": "s"}
+    out = tmp_path / "out.csv"
+    root = Path(__file__).parents[1]
+    done = subprocess.run([sys.executable, "-c", code, str(out)], env=env, cwd=root, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    assert "МО" in out.read_text(encoding="utf-8")
