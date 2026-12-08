@@ -1,4 +1,4 @@
-"""FastAPI app: control page, live map, status/settings/live APIs, public API, health check."""
+"""FastAPI app: control page, live map, status/settings/live APIs, public API and MCP, health check."""
 from __future__ import annotations
 
 import asyncio
@@ -17,6 +17,8 @@ from urllib.parse import urlsplit
 from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse, PlainTextResponse, Response, StreamingResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
+from mcp.server.transport_security import TransportSecuritySettings
+from starlette.routing import Route
 
 from .api import build_api_router
 from .apikeys import KEYS_FILE, KeyStore, RateLimiter
@@ -26,6 +28,7 @@ from .fleet import Fleet
 from .gtfsrt import GtfsRtClient
 from .history import History
 from .live import LiveHub
+from .mcp_server import ApiKeyGate, build_mcp
 from .recorder import FeedStatus, Recorder
 from .routes import RouteInfo, RouteRefresher
 from .storage import city_dir, migrate_legacy_layout
@@ -149,6 +152,14 @@ def create_app(env: EnvConfig | None = None, components: Components | None = Non
     default_id = next((cid for cid, cc in comps.cities.items() if not cc.city.disabled_reason), next(iter(comps.cities)))
     recorders = [cc.recorder for cc in comps.cities.values() if cc.recorder is not None]
 
+    mcp = build_mcp(comps.cities, comps.settings)
+    mcp_app = mcp.streamable_http_app(
+        json_response=True, stateless_http=True,
+        # The default only accepts localhost, which would refuse the public domain. Every
+        # request needs an API key, which a DNS-rebinding page would not have.
+        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
+    )
+
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         comps.uploader.start()
@@ -157,7 +168,8 @@ def create_app(env: EnvConfig | None = None, components: Components | None = Non
                 refresher.start()
             for recorder in recorders:
                 recorder.start()
-            yield
+            async with mcp.session_manager.run():  # a mounted app's own lifespan never runs
+                yield
         finally:
             for cc in comps.cities.values():
                 cc.live.close()
@@ -179,6 +191,7 @@ def create_app(env: EnvConfig | None = None, components: Components | None = Non
     security = HTTPBasic()
     keys = KeyStore(comps.env.data_dir / KEYS_FILE)
     app.include_router(build_api_router(comps.cities, comps.settings, keys, comps.limiter))
+    app.router.routes.append(Route("/mcp", endpoint=ApiKeyGate(mcp_app, keys, comps.limiter)))
 
     def require_auth(creds: HTTPBasicCredentials = Depends(security)) -> None:
         user_ok = secrets.compare_digest(creds.username.encode(), env.admin_user.encode())
