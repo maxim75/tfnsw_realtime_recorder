@@ -1,4 +1,4 @@
-"""FastAPI app: control page, live map, status/settings/live APIs, health check."""
+"""FastAPI app: control page, live map, status/settings/live APIs, public API, health check."""
 from __future__ import annotations
 
 import asyncio
@@ -18,6 +18,8 @@ from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Reques
 from fastapi.responses import FileResponse, PlainTextResponse, Response, StreamingResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
+from .api import build_api_router
+from .apikeys import KEYS_FILE, KeyStore, RateLimiter
 from .cities import City, load_cities
 from .config import ConfigError, EnvConfig, SettingsStore
 from .fleet import Fleet
@@ -59,6 +61,7 @@ class Components:
     uploader: Any
     cities: dict[str, CityComponents]  # in config order; the first enabled one is the default
     refreshers: list[RouteRefresher] = field(default_factory=list)
+    limiter: RateLimiter = field(default_factory=RateLimiter)  # per API key, REST and MCP together
 
 
 def build_components(
@@ -174,6 +177,8 @@ def create_app(env: EnvConfig | None = None, components: Components | None = Non
         openapi_url=None,
     )
     security = HTTPBasic()
+    keys = KeyStore(comps.env.data_dir / KEYS_FILE)
+    app.include_router(build_api_router(comps.cities, comps.settings, keys, comps.limiter))
 
     def require_auth(creds: HTTPBasicCredentials = Depends(security)) -> None:
         user_ok = secrets.compare_digest(creds.username.encode(), env.admin_user.encode())
