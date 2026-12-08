@@ -20,6 +20,7 @@ from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
 from .cities import City, load_cities
 from .config import ConfigError, EnvConfig, SettingsStore
+from .fleet import Fleet
 from .gtfsrt import GtfsRtClient
 from .history import History
 from .live import LiveHub
@@ -48,6 +49,7 @@ class CityComponents:
     live: LiveHub
     history: History
     routes: RouteInfo
+    fleet: Fleet = field(default_factory=Fleet)  # latest poll, for the live API
 
 
 @dataclass
@@ -88,6 +90,7 @@ def build_components(
         routes = RouteInfo(city, cdir, session=route_session)
         live = LiveHub(city, routes)
         history = History(s3_client, bucket, city.s3_prefix, cdir, city=city, routes=routes)
+        fleet = Fleet()
         recorder = None
         if city.disabled_reason:
             log.error("%s is disabled: %s", city.name, city.disabled_reason)
@@ -95,12 +98,23 @@ def build_components(
             # Own client per city: a requests.Session must not be shared between threads.
             recorder = Recorder(
                 client_factory(), city, settings, env.data_dir, uploader.enqueue,
-                routes=routes, on_positions=live.publish,
+                routes=routes, on_positions=_publish_to(fleet, live),
             )
         if city.static_gtfs:
             comps.refreshers.append(RouteRefresher(routes, city.id))
-        comps.cities[city.id] = CityComponents(city=city, recorder=recorder, live=live, history=history, routes=routes)
+        comps.cities[city.id] = CityComponents(
+            city=city, recorder=recorder, live=live, history=history, routes=routes, fleet=fleet,
+        )
     return comps
+
+
+def _publish_to(fleet: Fleet, live: LiveHub) -> Callable[[str, Any, list], None]:
+    """A recorder's ``on_positions`` that feeds both the live API and the live map."""
+    def publish(feed: str, fetched_at, positions: list) -> None:
+        fleet.publish(feed, fetched_at, positions)
+        live.publish(feed, fetched_at, positions)
+
+    return publish
 
 
 def _stop_recorders(recorders: list) -> None:
