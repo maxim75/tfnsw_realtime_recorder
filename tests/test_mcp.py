@@ -61,3 +61,13 @@ def test_shares_the_rate_limit_with_the_rest_api(api):
     assert set(statuses) == {200}
     r = rpc(client, bearer, "tools/list")
     assert r.status_code == 429 and 0 < int(r.headers["retry-after"]) <= 60
+
+
+def test_a_blank_filter_is_an_error_not_an_empty_answer(api):
+    """Agents often send "" for a filter they do not mean to use."""
+    client, bearer, _ = api
+    for name in ("route", "trip", "vehicle", "mode"):
+        result, text = call(client, bearer, "find_vehicles", {"route": "333", name: " "})
+        assert result["isError"] is True and name in text and "leave it out" in text
+    result, text = call(client, bearer, "list_routes", {"mode": ""})
+    assert result["isError"] is True and "leave it out" in text

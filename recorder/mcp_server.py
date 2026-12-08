@@ -28,6 +28,13 @@ INSTRUCTIONS = (
 )
 
 
+def _refuse_blank(**filters: str | None) -> None:
+    """A blank filter matches nothing, which an agent would read as "no vehicles"."""
+    for name, value in filters.items():
+        if value is not None and not value.strip():
+            raise ToolError(f"{name} is blank; leave it out to match anything")
+
+
 def build_mcp(cities: Mapping[str, CityComponents], settings: SettingsStore) -> MCPServer:
     server = MCPServer("tfnsw-live-transport", instructions=INSTRUCTIONS)
 
@@ -57,6 +64,7 @@ def build_mcp(cities: Mapping[str, CityComponents], settings: SettingsStore) -> 
         "fetched_at": null or a large "age_s" means there is no current data for it,
         not that no vehicles are running. "truncated" means more matched than "limit".
         """
+        _refuse_blank(route=route, trip=trip, vehicle=vehicle, mode=mode)
         if not 1 <= max_age_s <= STALE_AFTER_S:
             raise ToolError(f"max_age_s must be between 1 and {STALE_AFTER_S}")
         if not 1 <= limit <= MAX_LIMIT:
@@ -72,6 +80,7 @@ def build_mcp(cities: Mapping[str, CityComponents], settings: SettingsStore) -> 
         mode: "bus", "rail", "metro", "tram" or "ferry". Check "feeds": a feed with
         "fetched_at": null means there is no current data for it.
         """
+        _refuse_blank(mode=mode)
         cc, enabled = city_of(city)
         return query_routes(cc.city, cc.routes, cc.fleet, enabled, datetime.now(tz=timezone.utc), mode)
 
