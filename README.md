@@ -209,12 +209,30 @@ occasional `403`/`AccessDenied` lines in the logs are expected. A persistent
 | `vehicle_id`, `trip_id`, `route_id` | GTFS identifiers |
 | `latitude`, `longitude` | WGS84 |
 | `bearing`, `speed` | degrees / m/s; empty when the feed doesn't provide them |
+| `start_date`, `start_time` | the trip's service date (`YYYYMMDD`) and scheduled start (`HH:MM:SS`, past `24:00:00` for trips after midnight) |
+| `direction_id` | `0` or `1`, the trip's direction along its route |
+| `vehicle_label` | fleet number on buses; a trip description on trains and ferries |
+| `license_plate` | number plate |
+| `stop_id` | GTFS stop the vehicle is at or heading to (see `current_status`) |
+| `current_status` | `INCOMING_AT`, `STOPPED_AT` or `IN_TRANSIT_TO` |
+| `occupancy` | how full the vehicle is, e.g. `MANY_SEATS_AVAILABLE`, `STANDING_ROOM_ONLY` |
 
-A row is written only when a vehicle's GPS timestamp changes. Read with DuckDB:
+A row is written only when a vehicle's GPS timestamp changes, so a change of
+`current_status` or `occupancy` alone is not recorded. Columns from
+`start_date` on are empty when a feed doesn't send them (when this was written,
+Sydney's buses sent no `direction_id`, `stop_id` or `current_status`, and
+Sydney Trains no `start_date` or `start_time`), and files recorded before they
+were added stop at `speed`. The extra columns make files about 36% larger for
+Sydney and 20–25% for Prague and Kyiv.
+
+Read with DuckDB. `union_by_name` keeps the new columns when old and new files
+are read together (the day of the upgrade has both), and `sample_size = -1`
+types each column from every row; guessing from the first rows fails on a later
+value such as a `start_time` of `25:10:00`:
 
 ```sql
 SELECT * FROM read_csv('s3://<bucket>/vehiclepos/feed=buses/date=2026-10-16/*.csv.gz',
-                       hive_partitioning = true);
+                       hive_partitioning = true, union_by_name = true, sample_size = -1);
 ```
 
 ## Web pages and API
