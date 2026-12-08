@@ -413,11 +413,11 @@ def test_build_components_labels_prague_lines_from_cached_routes(tmp_path):
     )])
     assert comps.cities["prague"].live.snapshot()["feeds"]["all"][0][7:] == ["B", "metro"]
     assert [r._city_id for r in comps.refreshers] == [c.id for c in CITIES.values() if c.static_gtfs]
-    assert "prague" in [r._city_id for r in comps.refreshers] and "sydney" not in [r._city_id for r in comps.refreshers]
+    assert {"prague", "sydney"} <= {r._city_id for r in comps.refreshers}
     with TestClient(create_app(comps.env, comps)):
         assert comps.refreshers[0].alive
     assert not comps.refreshers[0].alive
-    assert CITIES["prague"].static_gtfs not in session.calls  # cache is fresh: no download
+    assert CITIES["prague"].static_gtfs[0] not in session.calls  # cache is fresh: no download
 
 
 # -- multi-city API ---------------------------------------------------------------
@@ -569,3 +569,11 @@ def test_api_version_only_for_tfnsw_hosts():
     assert _api_version("https://api.transport.nsw.gov.au/v2/gtfs/vehiclepos/metro") == "v2"
     assert _api_version("https://api.transport.nsw.gov.au/v1/gtfs/vehiclepos/buses") == "v1"
     assert _api_version("https://api.golemio.cz/v2/vehiclepositions/gtfsrt/vehicle_positions.pb") is None
+
+
+def test_recorder_polls_reach_both_map_and_fleet(tmp_path):
+    cc = build(tmp_path, CITIES).cities["sydney"]
+    now = datetime.now(tz=timezone.utc)
+    cc.recorder._on_positions("buses", now, [Position("a", "t", "2510_333", -33.8, 151.2, None, None, now)])
+    assert cc.fleet.snapshots()["buses"].positions[0].vehicle_id == "a"
+    assert cc.live.snapshot()["feeds"]["buses"][0][0] == "a"

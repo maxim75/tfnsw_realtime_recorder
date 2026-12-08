@@ -65,10 +65,14 @@ returning the protobuf). Add a section like the one above with at least
 `max_requests_per_second`, `default_feeds` and one or more `[[<id>.feeds]]`
 (`id`, `url`, `mode`). Then:
 
-- `static_gtfs` (optional) is the URL of the city's static GTFS zip. The
-  recorder reads `routes.txt` from it (refreshed daily) for line names and
-  modes (bus, tram, rail, ...); without it, vehicles show the route id and the
-  feed's `mode`.
+- `static_gtfs` (optional) is the URL of the city's static GTFS zip, or a list
+  of URLs. The recorder reads `routes.txt` from each (refreshed daily) for line
+  names and modes (bus, tram, rail, ...); without it, vehicles show the route id
+  and the feed's `mode`. The city's `headers` are sent with these downloads only
+  when the host is one its feeds use. Sydney lists TfNSW's per-mode timetables,
+  which give `T2`, `F1` and `L1` in place of `1c`, `9-F1-sj2-1` and `IWLR-191`.
+  Together they are about 160 MB (the bus one 100 MB), downloaded on the first
+  start or first export in a data directory and again when TfNSW changes them.
 - `route_label` (optional) is `{ pattern = '<regex>' }` with a named group
   `label` that extracts the displayed line name from the route id, e.g.
   Sydney's `_(?P<label>[^_]+)$` turns `2510_333` into `333`.
@@ -215,7 +219,9 @@ SELECT * FROM read_csv('s3://<bucket>/vehiclepos/feed=buses/date=2026-10-16/*.cs
 
 ## Web pages and API
 
-All pages use the same login (`ADMIN_USER` / `ADMIN_PASSWORD`).
+All pages use the same login (`ADMIN_USER` / `ADMIN_PASSWORD`). Other
+applications use the [Live API and MCP server](#live-api-and-mcp-server), which
+take API keys instead.
 
 - **Status page `/`:** one tab per city (the first enabled city is shown by
   default). A city without its credentials shows as disabled with the reason.
@@ -227,6 +233,92 @@ All pages use the same login (`ADMIN_USER` / `ADMIN_PASSWORD`).
   they use the default city (the first enabled one: Sydney unless it is disabled). `/api/cities` lists the cities with their
   timezone, map centre, attribution, modes and whether they are enabled. An
   unknown city returns 404.
+
+## Live API and MCP server
+
+Other applications and AI agents can ask where one line, one service or one
+vehicle is **right now**. Answers come from the recorder's memory (the latest
+poll of each switched-on feed), so they add no TfNSW requests. There is no
+history through this API yet.
+
+### API keys
+
+```bash
+uv run python -m recorder.apikeys create my-app     # prints the key once
+uv run python -m recorder.apikeys list
+uv run python -m recorder.apikeys revoke my-app
+```
+
+On a server, run it inside the container (Coolify: the **Terminal** tab):
+
+```bash
+docker compose exec recorder python -m recorder.apikeys create my-app
+```
+
+Keys are stored as hashes in `DATA_DIR/api_keys.json`; changes apply without a
+restart. Send a key as `Authorization: Bearer <key>` or `X-API-Key: <key>`,
+over HTTPS only. Each key may make 120 requests a minute, REST and MCP
+together. API keys do not open the web pages, and the admin login does not work
+here.
+
+### REST
+
+```bash
+curl -H "Authorization: Bearer $KEY" "https://<domain>/api/v1/sydney/vehicles?route=333"
+```
+
+```bash
+curl -H "Authorization: Bearer $KEY" "https://<domain>/api/v1/sydney/routes?mode=rail"
+```
+
+`/api/v1/{city}/vehicles` takes these optional filters, which combine:
+
+| parameter | matches |
+|---|---|
+| `route` | line name (`333`, `T2`, `F1`, `L1`, `M1`) or full route id, any case |
+| `trip` | trip id of one scheduled service |
+| `vehicle` | vehicle id, fleet number or number plate, any case |
+| `mode` | `bus`, `rail`, `metro`, `tram`, `ferry` |
+| `max_age` | oldest GPS report to include, 1–600 s (default 600) |
+| `limit` | most vehicles to return, 1–10000 (default all) |
+
+A line name can belong to more than one mode (a bus and a TrainLink coach may
+share a number); add `mode` when it matters.
+
+Each answer has `generated_at`, `attribution`, `feeds` and, for vehicles,
+`count`, `total`, `truncated` and `vehicles` (position, bearing, `speed` in
+m/s, GPS `timestamp` and `age_s`, trip id, service date and start time,
+direction, vehicle id, label, number plate, stop and occupancy; fields a feed
+does not send are null). `vehicle_label` is a fleet number on buses and a trip
+description on trains and ferries. **Check `feeds`:** `fetched_at: null` or a
+large `age_s` means there is no current data (just restarted, or the feed is
+failing), not that no vehicles are running.
+
+`/api/v1/{city}/routes` lists the lines with vehicles now: `route`, `mode`,
+`route_ids`, `vehicles`.
+
+Errors: 401 missing or wrong key, 404 unknown city, 422 bad parameter, 429 over
+the rate limit (see `Retry-After`), 503 city disabled.
+
+### MCP
+
+The same data is an MCP server (streamable HTTP) at `/mcp`, with the tools
+`find_vehicles` (the filters above, `max_age_s` and `limit`, default 100) and
+`list_routes`. For Claude Code:
+
+```bash
+claude mcp add --transport http tfnsw https://<domain>/mcp --header "Authorization: Bearer <key>"
+```
+
+Clients need to be able to send a header; there is no OAuth sign-in.
+
+### Notes
+
+- Transport for NSW data is CC BY 4.0: anyone you pass it to must be credited
+  with the `attribution` text.
+- "NSW" means the Sydney feeds switched on. Most regional bus feeds are off by
+  default; all 23 feeds at 30 s would be 66,240 requests a day, over the 60,000
+  quota (at 40 s it is 49,680).
 
 ## Live map
 
@@ -335,7 +427,7 @@ uv run export_csv.py --city prague --date 2026-10-16 --feed all
 Options: `--city` (default `sydney`; feed names are those in `cities.toml`, and
 `--feed all` means every feed of that city), `--date` (city-local date, default today), `--from`/`--to` (`HH:MM`,
 `--to` exclusive, `24:00` allowed), `--feed` (repeatable, or `all`; default
-the city's first feed), `--route` (route or line name such as `333` or Prague's `B`, or the full
+the city's first feed), `--route` (route or line name such as `333`, `T2` or Prague's `B`, or the full
 `route_id`; repeatable), `--max-age` (minutes, default 15: drops reports whose GPS time is
 that much older than the poll; some vehicles send fixes years old), `-o` (output
 file; by default it's named after the options, e.g. `buses_333_2026-10-16.csv`).

@@ -21,6 +21,15 @@ class Position:
     bearing: float | None
     speed: float | None
     timestamp: datetime | None  # aware UTC
+    # Served by the live API; not recorded. None when the feed leaves them out.
+    start_date: str | None = None  # service date of the trip, YYYYMMDD
+    start_time: str | None = None
+    direction_id: int | None = None
+    vehicle_label: str | None = None  # fleet number (buses) or trip description (trains, ferries)
+    license_plate: str | None = None
+    stop_id: str | None = None
+    current_status: str | None = None  # e.g. STOPPED_AT
+    occupancy: str | None = None  # e.g. MANY_SEATS_AVAILABLE
 
 
 class FetchError(Exception):
@@ -35,6 +44,15 @@ def _timestamp(value: int) -> datetime | None:
         return datetime.fromtimestamp(value, tz=timezone.utc)
     except (ValueError, OverflowError, OSError):
         return None
+
+
+def _enum_name(message, field: str) -> str | None:
+    """Name of an optional enum field, or None when unset (its zero value is meaningful)."""
+    if not message.HasField(field):
+        return None
+    values = message.DESCRIPTOR.fields_by_name[field].enum_type.values_by_number
+    value = values.get(getattr(message, field))
+    return value.name if value else None
 
 
 def _position(entity) -> Position | None:
@@ -53,6 +71,14 @@ def _position(entity) -> Position | None:
         bearing=pos.bearing if pos.HasField("bearing") else None,
         speed=pos.speed if pos.HasField("speed") else None,
         timestamp=_timestamp(vp.timestamp),
+        start_date=vp.trip.start_date or None,
+        start_time=vp.trip.start_time or None,
+        direction_id=vp.trip.direction_id if vp.trip.HasField("direction_id") else None,
+        vehicle_label=vp.vehicle.label or None,
+        license_plate=vp.vehicle.license_plate or None,
+        stop_id=vp.stop_id or None,
+        current_status=_enum_name(vp, "current_status"),
+        occupancy=_enum_name(vp, "occupancy_status"),
     )
 
 

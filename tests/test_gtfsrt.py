@@ -135,3 +135,37 @@ def test_absurd_timestamp_only_loses_that_vehicles_time():
     c, _ = client(FakeResponse(200, feed_bytes([ok, ms, huge])))
     got = {p.vehicle_id: p.timestamp for p in c.fetch("http://x", {})}
     assert got["a"] is not None and got["b"] is None and got["c"] is None
+
+
+# -- service and vehicle details --------------------------------------------------
+
+def fetch_one(msg):
+    client = GtfsRtClient(session=FakeSession(FakeResponse(content=msg.SerializeToString())))
+    (position,) = client.fetch("https://x", {})
+    return position
+
+
+def vehicle_message():
+    msg = gtfs_realtime_pb2.FeedMessage()
+    msg.header.gtfs_realtime_version = "2.0"
+    ent = msg.entity.add()
+    ent.id = "1"
+    ent.vehicle.position.latitude, ent.vehicle.position.longitude = -33.8, 151.2
+    return msg, ent.vehicle
+
+
+def test_keeps_service_and_vehicle_details():
+    msg, v = vehicle_message()
+    v.trip.start_date, v.trip.start_time, v.trip.direction_id = "20261209", "06:05:00", 0
+    v.vehicle.label, v.vehicle.license_plate = "13001", "MO1300"
+    v.stop_id, v.current_status, v.occupancy_status = "2000", 2, 1
+    p = fetch_one(msg)
+    assert (p.start_date, p.start_time, p.direction_id) == ("20261209", "06:05:00", 0)
+    assert (p.vehicle_label, p.license_plate, p.stop_id) == ("13001", "MO1300", "2000")
+    assert (p.current_status, p.occupancy) == ("IN_TRANSIT_TO", "MANY_SEATS_AVAILABLE")
+
+
+def test_absent_details_are_none():
+    p = fetch_one(vehicle_message()[0])
+    assert (p.start_date, p.start_time, p.direction_id, p.vehicle_label, p.license_plate,
+            p.stop_id, p.current_status, p.occupancy) == (None,) * 8

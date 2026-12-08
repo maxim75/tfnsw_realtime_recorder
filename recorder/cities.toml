@@ -21,6 +21,19 @@ default_feeds = [
     "regionbuses/sydneysurrounds",
 ]
 route_label = { pattern = '_(?P<label>[^_]+)$' }          # 2510_333 -> 333
+# TfNSW timetables, read daily for line names and modes (T2, F1, L1) with the
+# same API key. Their route ids match the live feeds. regionbuses/* and
+# ferries/MFF use other ids there; the pattern above already names them.
+static_gtfs = [
+    "https://api.transport.nsw.gov.au/v1/gtfs/schedule/buses",
+    "https://api.transport.nsw.gov.au/v1/gtfs/schedule/sydneytrains",
+    "https://api.transport.nsw.gov.au/v2/gtfs/schedule/metro",
+    "https://api.transport.nsw.gov.au/v1/gtfs/schedule/nswtrains",
+    "https://api.transport.nsw.gov.au/v1/gtfs/schedule/ferries/sydneyferries",
+    "https://api.transport.nsw.gov.au/v1/gtfs/schedule/lightrail/cbdandsoutheast",
+    "https://api.transport.nsw.gov.au/v1/gtfs/schedule/lightrail/innerwest",
+    "https://api.transport.nsw.gov.au/v1/gtfs/schedule/lightrail/parramatta",
+]
 # One header set per API key (env expanded at load); requests alternate between
 # the keys that are set. The limits above don't grow with more keys: TfNSW
 # counts them per account, so a second key from the same account adds nothing.

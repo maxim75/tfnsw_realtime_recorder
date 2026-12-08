@@ -37,7 +37,7 @@ class City:
     feeds: tuple[Feed, ...]
     header_sets: tuple[dict[str, str], ...]  # one per API key, env expanded; requests rotate through them
     route_label_pattern: str | None = None
-    static_gtfs: str | None = None
+    static_gtfs: tuple[str, ...] = ()  # timetable zips, read for routes.txt
     disabled_reason: str | None = None  # e.g. "TFNSW_API_KEY is not set"
     _by_id: dict[str, Feed] = field(default_factory=dict, repr=False, compare=False)
 
@@ -118,7 +118,7 @@ def _parse_city(cid: str, section: dict, env: Mapping[str, str]) -> City:
             feeds=feeds,
             header_sets=header_sets,
             route_label_pattern=pattern,
-            static_gtfs=section.get("static_gtfs"),
+            static_gtfs=_urls(section.get("static_gtfs")),
             disabled_reason=disabled_reason,
             _by_id=by_id,
         )
@@ -126,6 +126,13 @@ def _parse_city(cid: str, section: dict, env: Mapping[str, str]) -> City:
         raise ValueError(f"city {cid!r}: missing setting {exc.args[0]!r}") from exc
     except ValueError as exc:
         raise ValueError(f"city {cid!r}: {exc}") from exc
+
+
+def _urls(value: str | list[str] | None) -> tuple[str, ...]:
+    """``static_gtfs`` as a tuple: it may be one URL or a list of them."""
+    if not value:
+        return ()
+    return (value,) if isinstance(value, str) else tuple(value)
 
 
 def _expand_header_sets(

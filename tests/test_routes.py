@@ -4,6 +4,7 @@ import logging
 import threading
 import time
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -113,7 +114,7 @@ def test_refresh_builds_labels_and_modes(prague, tmp_path):
     assert info.mode(feed, "L200") == "rail"
     assert info.mode(feed, "L300") == "rail"
     assert info.mode(feed, "L400") == "other"
-    assert session.calls[0][0] == prague.static_gtfs
+    assert session.calls[0][0] == prague.static_gtfs[0]
     assert session.calls[0][1]["stream"] is True
     assert list(tmp_path.iterdir()) == [tmp_path / "routes.json"]
 
@@ -143,7 +144,7 @@ def test_pattern_label_without_gtfs(sydney, tmp_path):
 
 def test_refresh_noop_without_static_gtfs(sydney, tmp_path):
     session = FakeSession()
-    RouteInfo(sydney, tmp_path, session=session).refresh()
+    RouteInfo(replace(sydney, static_gtfs=(), disabled_reason=None), tmp_path, session=session).refresh()
     assert session.calls == []
     assert not (tmp_path / "routes.json").exists()
 
@@ -200,7 +201,7 @@ def test_refresh_uses_if_modified_since_and_304_updates_check_time(prague, tmp_p
     headers = session.calls[0][1]["headers"]
     assert headers["If-Modified-Since"] == "Wed, 01 Jan 2026 00:00:00 GMT"
     assert info.label("L992") == "B"
-    saved = json.loads((tmp_path / "routes.json").read_text())
+    saved = json.loads((tmp_path / "routes.json").read_text())["sources"][prague.static_gtfs[0]]
     assert saved["checked"] == now[0]
     assert saved["last_modified"] == "Wed, 01 Jan 2026 00:00:00 GMT"
     # checked again within 24 h: no request
@@ -228,7 +229,7 @@ class CountingRoutes:
         self.until = until
         self.reached = threading.Event()
 
-    def refresh(self):
+    def refresh(self, stop=None):
         self.calls += 1
         if self.calls >= self.until:
             self.reached.set()
@@ -262,3 +263,64 @@ def test_prepare_routes_refreshes_and_warns_when_mapping_stays_empty(prague, tmp
     empty = prepare_routes(prague, tmp_path / "b", session=FakeSession(requests.ConnectionError("down")))
     assert empty.label("L992") == "L992"
     assert "raw route ids" in caplog.text
+
+
+# -- several timetable files ------------------------------------------------------
+
+A, B = ("https://api.transport.nsw.gov.au/a", "https://api.transport.nsw.gov.au/b")
+TRAINS = "route_id,route_short_name,route_type\nIWL_1c,T2,2\n"
+FERRIES = "route_id,route_short_name,route_type\n9-F1-sj2-1,F1,4\n"
+
+
+def two_sources(sydney):
+    return replace(sydney, static_gtfs=(A, B), disabled_reason=None, header_sets=({"Authorization": "apikey k"},))
+
+
+def test_refresh_merges_sources_and_sends_city_headers(sydney, tmp_path):
+    session = FakeSession(_ok(_zip(TRAINS)), _ok(_zip(FERRIES)))
+    info = RouteInfo(two_sources(sydney), tmp_path, session=session)
+    info.refresh()
+    assert (info.label("IWL_1c"), info.label("9-F1-sj2-1")) == ("T2", "F1")
+    assert [kw["headers"]["Authorization"] for _, kw in session.calls] == ["apikey k"] * 2
+
+
+def test_one_failing_source_keeps_the_others(sydney, tmp_path):
+    session = FakeSession(requests.ConnectionError("down"), _ok(_zip(FERRIES)))
+    info = RouteInfo(two_sources(sydney), tmp_path, session=session)
+    info.refresh()
+    assert info.label("9-F1-sj2-1") == "F1"
+    assert info.label("IWL_1c") == "1c"  # pattern fallback
+
+
+def test_old_flat_cache_still_loads(prague, tmp_path):
+    (tmp_path / "routes.json").write_text(json.dumps(
+        {"checked": 0, "last_modified": None, "routes": {"L992": ["B", "metro"]}}))
+    assert RouteInfo(prague, tmp_path).label("L992") == "B"
+
+
+def test_disabled_city_downloads_nothing(sydney, tmp_path):
+    session = FakeSession()
+    RouteInfo(replace(sydney, static_gtfs=(A,)), tmp_path, session=session).refresh()
+    assert session.calls == []  # the sydney fixture has no API key
+
+
+def test_pauses_between_timetable_requests(sydney, tmp_path, monkeypatch):
+    pauses = []
+    monkeypatch.setattr("recorder.routes.time.sleep", pauses.append)
+    RouteInfo(two_sources(sydney), tmp_path, session=FakeSession(_ok(), _ok())).refresh()
+    assert pauses == [1.0]  # TfNSW's 5 req/s is shared with recording
+
+
+def test_stop_ends_a_refresh_between_timetables(sydney, tmp_path):
+    session = FakeSession(_ok(), _ok())
+    stop = threading.Event()
+    stop.set()
+    RouteInfo(two_sources(sydney), tmp_path, session=session).refresh(stop)
+    assert len(session.calls) == 1  # shutting down: the second download is not started
+
+
+def test_api_key_is_not_sent_to_another_host(sydney, tmp_path):
+    city = replace(two_sources(sydney), static_gtfs=("https://elsewhere.example/gtfs.zip",))
+    session = FakeSession(_ok(_zip(TRAINS)))
+    RouteInfo(city, tmp_path, session=session).refresh()
+    assert "Authorization" not in session.calls[0][1]["headers"]
