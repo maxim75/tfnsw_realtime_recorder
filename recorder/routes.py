@@ -12,6 +12,7 @@ import time
 import zipfile
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import requests
 
@@ -167,7 +168,9 @@ class RouteInfo:
 
     def _refresh(self, url: str, source: _Source) -> None:
         now = self._clock()
-        headers = {**self._city.headers, "User-Agent": USER_AGENT}
+        # The city's API key goes only to a host its feeds already send it to.
+        trusted = urlsplit(url).netloc in {urlsplit(f.url).netloc for f in self._city.feeds}
+        headers = {**(self._city.headers if trusted else {}), "User-Agent": USER_AGENT}
         if source.last_modified and source.routes:
             headers["If-Modified-Since"] = source.last_modified
         session = self._session or requests

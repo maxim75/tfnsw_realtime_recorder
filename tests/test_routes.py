@@ -267,7 +267,7 @@ def test_prepare_routes_refreshes_and_warns_when_mapping_stays_empty(prague, tmp
 
 # -- several timetable files ------------------------------------------------------
 
-A, B = "https://x/a", "https://x/b"
+A, B = ("https://api.transport.nsw.gov.au/a", "https://api.transport.nsw.gov.au/b")
 TRAINS = "route_id,route_short_name,route_type\nIWL_1c,T2,2\n"
 FERRIES = "route_id,route_short_name,route_type\n9-F1-sj2-1,F1,4\n"
 
@@ -317,3 +317,10 @@ def test_stop_ends_a_refresh_between_timetables(sydney, tmp_path):
     stop.set()
     RouteInfo(two_sources(sydney), tmp_path, session=session).refresh(stop)
     assert len(session.calls) == 1  # shutting down: the second download is not started
+
+
+def test_api_key_is_not_sent_to_another_host(sydney, tmp_path):
+    city = replace(two_sources(sydney), static_gtfs=("https://elsewhere.example/gtfs.zip",))
+    session = FakeSession(_ok(_zip(TRAINS)))
+    RouteInfo(city, tmp_path, session=session).refresh()
+    assert "Authorization" not in session.calls[0][1]["headers"]
