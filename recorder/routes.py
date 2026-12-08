@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import zipfile
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import requests
@@ -22,6 +23,7 @@ log = logging.getLogger(__name__)
 REFRESH_INTERVAL = 24 * 3600  # s between checks of the static feed
 CHECK_INTERVAL = 3600  # s between RouteRefresher calls; refresh() itself skips a fresh cache
 DOWNLOAD_TIMEOUT = (10, 120)  # connect, read (s)
+REQUEST_SPACING = 1.0  # s between a city's timetable requests; the API's rate limit is shared with recording
 
 
 def _build_mode_table() -> dict[int, str]:
@@ -40,11 +42,29 @@ def _build_mode_table() -> dict[int, str]:
 MODE_BY_ROUTE_TYPE: dict[int, str] = _build_mode_table()
 
 
+@dataclass
+class _Source:
+    """What one timetable file gave, and when it was last checked."""
+
+    checked: float = 0.0
+    last_modified: str | None = None
+    routes: dict[str, tuple[str, str]] = field(default_factory=dict)
+
+
+def _parse_source(data: dict) -> _Source:
+    return _Source(
+        checked=float(data.get("checked", 0)),
+        last_modified=data.get("last_modified"),
+        routes={rid: (v[0], v[1]) for rid, v in data["routes"].items()},
+    )
+
+
 class RouteInfo:
     """Label and mode lookups for one city.
 
-    The mapping comes from ``routes.json`` in *data_dir* (loaded at construction,
-    no network) and is replaced wholesale by ``refresh()``. Lookups never block.
+    The mapping merges the routes of every ``static_gtfs`` file. It comes from
+    ``routes.json`` in *data_dir* (loaded at construction, no network) and is
+    replaced wholesale as ``refresh()`` reads each file. Lookups never block.
     """
 
     def __init__(self, city: City, data_dir: Path, *, session=None, clock=time.time):
@@ -54,9 +74,8 @@ class RouteInfo:
         self._clock = clock
         self._pattern = re.compile(city.route_label_pattern) if city.route_label_pattern else None
         self._lock = threading.Lock()  # serialises refreshes
+        self._sources: dict[str, _Source] = {}  # by URL
         self._routes: dict[str, tuple[str, str]] = {}
-        self._checked = 0.0
-        self._last_modified: str | None = None
         self._load_cache()
 
     @property
@@ -66,23 +85,36 @@ class RouteInfo:
     def _load_cache(self) -> None:
         try:
             data = json.loads(self._cache_file.read_text(encoding="utf-8"))
-            routes = {rid: (v[0], v[1]) for rid, v in data["routes"].items()}
-            checked = float(data.get("checked", 0))
-            last_modified = data.get("last_modified")
+            if "sources" in data:
+                sources = {url: _parse_source(source) for url, source in data["sources"].items()}
+            else:  # written when a city had a single timetable
+                sources = {next(iter(self._city.static_gtfs), ""): _parse_source(data)}
         except FileNotFoundError:
             return
         except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError) as exc:
             log.warning("ignoring unreadable route cache %s: %s", self._cache_file, exc)
             return
-        self._routes, self._checked, self._last_modified = routes, checked, last_modified
+        self._sources = sources
+        self._merge()
+
+    def _merge(self) -> None:
+        """Rebuild the lookup table from the sources of the configured URLs."""
+        routes: dict[str, tuple[str, str]] = {}
+        for url in self._city.static_gtfs or tuple(self._sources):
+            if url in self._sources:
+                routes.update(self._sources[url].routes)
+        self._routes = routes  # atomic swap; readers see the old or the new dict
 
     def _save_cache(self) -> None:
         self._dir.mkdir(parents=True, exist_ok=True)
-        data = {
-            "checked": self._checked,
-            "last_modified": self._last_modified,
-            "routes": {rid: list(v) for rid, v in self._routes.items()},
-        }
+        data = {"sources": {
+            url: {
+                "checked": s.checked,
+                "last_modified": s.last_modified,
+                "routes": {rid: list(v) for rid, v in s.routes.items()},
+            }
+            for url, s in self._sources.items()
+        }}
         tmp = self._cache_file.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(data), encoding="utf-8")
         os.replace(tmp, self._cache_file)
@@ -109,29 +141,40 @@ class RouteInfo:
         """Every mode that occurs in the loaded GTFS routes (empty without a mapping)."""
         return {mode for _, mode in self._routes.values()}
 
-    def refresh(self) -> None:
-        """Re-download the static feed if the cache is over 24 h old. Never raises."""
-        url = self._city.static_gtfs
-        if not url:
-            return
-        try:
-            with self._lock:
-                self._refresh(url)
-        except Exception as exc:  # background job: must not take the service down
-            log.warning("route refresh for %s failed: %s", self._city.id, exc)
+    def refresh(self, stop: threading.Event | None = None) -> None:
+        """Re-read each static feed not checked for 24 h. Never raises.
 
-    def _refresh(self, url: str) -> None:
-        now = self._clock()
-        if now - self._checked < REFRESH_INTERVAL:
+        Setting *stop* ends the run at the next pause between files.
+        """
+        if self._city.disabled_reason:  # no API key: the downloads would be refused
             return
-        headers = {"User-Agent": USER_AGENT}
-        if self._last_modified and self._routes:
-            headers["If-Modified-Since"] = self._last_modified
+        with self._lock:
+            requested = False
+            for url in self._city.static_gtfs:
+                source = self._sources.get(url) or _Source()
+                if self._clock() - source.checked < REFRESH_INTERVAL:
+                    continue
+                if requested:
+                    if stop is None:
+                        time.sleep(REQUEST_SPACING)
+                    elif stop.wait(REQUEST_SPACING):
+                        return
+                requested = True
+                try:
+                    self._refresh(url, source)
+                except Exception as exc:  # background job: must not take the service down
+                    log.warning("route refresh for %s failed: %s", self._city.id, exc)
+
+    def _refresh(self, url: str, source: _Source) -> None:
+        now = self._clock()
+        headers = {**self._city.headers, "User-Agent": USER_AGENT}
+        if source.last_modified and source.routes:
+            headers["If-Modified-Since"] = source.last_modified
         session = self._session or requests
         resp = session.get(url, headers=headers, stream=True, timeout=DOWNLOAD_TIMEOUT)
         try:
             if resp.status_code == 304:
-                self._checked = now
+                self._sources[url] = replace(source, checked=now)
                 self._save_cache()
                 return
             resp.raise_for_status()
@@ -147,9 +190,8 @@ class RouteInfo:
             last_modified = resp.headers.get("Last-Modified")
         finally:
             resp.close()
-        self._routes = routes  # atomic swap; readers see the old or the new dict
-        self._checked = now
-        self._last_modified = last_modified
+        self._sources[url] = _Source(now, last_modified, routes)
+        self._merge()
         self._save_cache()
         log.info("loaded %d routes for %s", len(routes), self._city.id)
 
@@ -197,7 +239,7 @@ class RouteRefresher:
 
     def _run(self) -> None:
         while not self._stop.is_set():
-            self._routes.refresh()  # never raises
+            self._routes.refresh(self._stop)  # never raises
             self._stop.wait(self._interval)
 
 

@@ -78,7 +78,7 @@ def test_repo_file_keeps_sydney_first_and_prague():
     assert sydney.center == (151.05, -33.85)
     assert sydney.route_label_pattern == r"_(?P<label>[^_]+)$"
     assert prague.s3_prefix == "vehiclepos/city=prague"
-    assert prague.static_gtfs == "https://data.pid.cz/PID_GTFS.zip"
+    assert prague.static_gtfs == ("https://data.pid.cz/PID_GTFS.zip",)
     assert prague.default_feeds == ("all",)
     assert prague.feed("all").mode == "bus"
     assert prague.headers == {}
@@ -89,7 +89,7 @@ def test_repo_file_kyiv():
     kyiv = REPO_CITIES["kyiv"]
     assert kyiv.timezone.key == "Europe/Kyiv"
     assert kyiv.s3_prefix == "vehiclepos/city=kyiv"
-    assert kyiv.static_gtfs.startswith("https://data.kyivcity.gov.ua/")
+    assert len(kyiv.static_gtfs) == 1 and kyiv.static_gtfs[0].startswith("https://data.kyivcity.gov.ua/")
     assert kyiv.feed("all").url.startswith("https://data.kyivcity.gov.ua/")
     assert kyiv.default_feeds == ("all",) and kyiv.headers == {} and kyiv.disabled_reason is None
 
@@ -113,8 +113,8 @@ def test_repo_city_is_well_formed(city):
     assert city.feeds and city.default_feeds
     for feed in city.feeds:
         assert feed.url.startswith(("https://", "http://")) and feed.mode
-    if city.static_gtfs:
-        assert city.static_gtfs.startswith(("https://", "http://"))
+    for url in city.static_gtfs:
+        assert url.startswith(("https://", "http://"))
     assert city.disabled_reason is None
 
 
@@ -180,7 +180,7 @@ def test_cities_file_env_selects_file(tmp_path):
     path = _write(tmp_path, _minimal())
     cities = load_cities(env={"CITIES_FILE": str(path)})
     assert list(cities) == ["x"]
-    assert cities["x"].route_label_pattern is None and cities["x"].static_gtfs is None
+    assert cities["x"].route_label_pattern is None and cities["x"].static_gtfs == ()
     assert cities["x"].daily_quota is None
 
 

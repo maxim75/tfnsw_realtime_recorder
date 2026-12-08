@@ -413,11 +413,11 @@ def test_build_components_labels_prague_lines_from_cached_routes(tmp_path):
     )])
     assert comps.cities["prague"].live.snapshot()["feeds"]["all"][0][7:] == ["B", "metro"]
     assert [r._city_id for r in comps.refreshers] == [c.id for c in CITIES.values() if c.static_gtfs]
-    assert "prague" in [r._city_id for r in comps.refreshers] and "sydney" not in [r._city_id for r in comps.refreshers]
+    assert {"prague", "sydney"} <= {r._city_id for r in comps.refreshers}
     with TestClient(create_app(comps.env, comps)):
         assert comps.refreshers[0].alive
     assert not comps.refreshers[0].alive
-    assert CITIES["prague"].static_gtfs not in session.calls  # cache is fresh: no download
+    assert CITIES["prague"].static_gtfs[0] not in session.calls  # cache is fresh: no download
 
 
 # -- multi-city API ---------------------------------------------------------------
